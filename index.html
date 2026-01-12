@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>旅遊行程規劃表 (雲端同步)</title>
+    
+    <!-- 1. 樣式庫 (Tailwind CSS) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 2. 核心框架 (React & ReactDOM) -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    
+    <!-- 3. 編譯器 (Babel) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- 4. Firebase SDK (Google 資料庫) -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+
+    <style>
+        .scrollbar-hide::-webkit-scrollbar { display: none; }
+        .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+        body { -webkit-tap-highlight-color: transparent; }
+        .cursor-move { cursor: grab; }
+        .cursor-move:active { cursor: grabbing; }
+        /* 載入畫面 */
+        #loading { position: fixed; inset: 0; background: #f9fafb; display: flex; justify-content: center; align-items: center; font-size: 1.2rem; color: #666; z-index: 9999; }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800 font-sans">
+    
+    <!-- 預設顯示載入中，若 React 成功啟動會覆蓋此處 -->
+    <div id="root">
+        <div id="loading">正在啟動應用程式...<br/><span style="font-size:0.8em; margin-top:10px;">(若長時間停留在此，請檢查網路或 Firebase 設定)</span></div>
+    </div>
+
+    <!-- 錯誤捕捉 -->
+    <script>
+        window.onerror = function(message, source, lineno, colno, error) {
+            document.getElementById('root').innerHTML = '<div style="padding:20px; color:red;"><h3>程式發生錯誤：</h3><p>' + message + '</p><p>請確認 Firebase Config 是否已填寫正確。</p></div>';
+        };
+    </script>
+
+    <script type="text/babel">
+        // ==========================================
+        // 🔴 請在此貼上您的 Firebase Config
+        // ==========================================
+        const firebaseConfig = {
+            // 請將下方字串替換為您的 Firebase 設定
+            apiKey: "AIzaSyA4D3SuP0s3H9MGbJw8vS_TbuBv-uvl9Q8",
+            authDomain: "inna-s-travel-plan.firebaseapp.com",
+            projectId: "inna-s-travel-plan",
+            storageBucket: "inna-s-travel-plan.firebasestorage.app",
+            messagingSenderId: "919903302660",
+            appId: "1:919903302660:web:15c39928c5a489ae043151",
+        };
+
+        // --- 初始化 Firebase ---
+        if (!firebase.apps.length) {
+            try {
+                // 簡單檢查是否填入了 Config
+                if (firebaseConfig.apiKey === "您的_API_KEY") {
+                    throw new Error("請先打開 index.html 檔案，將 firebaseConfig 替換為您的設定資料！");
+                }
+                firebase.initializeApp(firebaseConfig);
+            } catch (e) {
+                console.error("Firebase 初始化失敗", e);
+                document.getElementById('root').innerHTML = `<div style="padding:20px; color:red; text-align:center;"><h3>設定錯誤</h3><p>${e.message}</p></div>`;
+                throw e; // 停止後續執行
+            }
+        }
+        const db = firebase.firestore();
+        const auth = firebase.auth();
+
+        // --- 環境與工具設定 ---
+        const { useState, useMemo, useEffect, useRef } = React;
+
+        // --- 內建圖示 (SVG) ---
+        // 直接定義圖示元件，不依賴外部檔案，解決白屏問題
+        const IconBase = ({ children, className, ...props }) => (
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} {...props}>{children}</svg>
+        );
+        const Icons = {
+            MapPin: (p) => <IconBase {...p}><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></IconBase>,
+            Utensils: (p) => <IconBase {...p}><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2v0a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></IconBase>,
+            BedDouble: (p) => <IconBase {...p}><path d="M2 8v16"/><path d="M2 20h20"/><path d="M22 8v16"/><path d="M12 18v-7"/><path d="M12 8h10v7"/><path d="M2 8h10v7"/><path d="M5 8V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v4"/></IconBase>,
+            Bus: (p) => <IconBase {...p}><path d="M8 6v6"/><path d="M15 6v6"/><path d="M2 12h19.6"/><path d="M18 21v-2a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v2"/><path d="M21 15V6a5 5 0 0 0-5-5H8a5 5 0 0 0-5 5v9"/><path d="M2 15h20"/><path d="M6 21v-2"/><path d="M18 21v-2"/></IconBase>,
+            Plus: (p) => <IconBase {...p}><path d="M5 12h14"/><path d="M12 5v14"/></IconBase>,
+            Trash2: (p) => <IconBase {...p}><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></IconBase>,
+            Wallet: (p) => <IconBase {...p}><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></IconBase>,
+            Users: (p) => <IconBase {...p}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></IconBase>,
+            Calendar: (p) => <IconBase {...p}><rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></IconBase>,
+            DollarSign: (p) => <IconBase {...p}><line x1="12" x2="12" y1="2" y2="22"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></IconBase>,
+            ChevronRight: (p) => <IconBase {...p}><path d="m9 18 6-6-6-6"/></IconBase>,
+            PieChart: (p) => <IconBase {...p}><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10Z"/></IconBase>,
+            X: (p) => <IconBase {...p}><path d="M18 6 6 18"/><path d="m6 6 12 12"/></IconBase>,
+            Plane: (p) => <IconBase {...p}><path d="M2 12h5"/><path d="M13 12h3"/><path d="M9.74 2.74 2 12h5l2.74-9.26a1 1 0 1 1 1.9 0.6Z"/><path d="M9.74 21.26 2 12h5l2.74 9.26a1 1 0 1 0 1.9-0.6Z"/><path d="M20 12h2"/></IconBase>,
+            MapIcon: (p) => <IconBase {...p}><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" x2="9" y1="3" y2="18"/><line x1="15" x2="15" y1="6" y2="21"/></IconBase>,
+            List: (p) => <IconBase {...p}><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></IconBase>,
+            Settings: (p) => <IconBase {...p}><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.47a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.35a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></IconBase>,
+            Cloud: (p) => <IconBase {...p}><path d="M17.5 19c0-1.7-1.3-3-3-3h-1.1c-.5-2.7-2.9-4.7-5.7-4.7-3.3 0-6 2.7-6 6v.3C1.7 17.6 1.7 18.4 1.7 19c0 2.8 2.2 5 5 5h10.8c2.8 0 5-2.2 5-5s-2.2-5-5-5h-1.5"/></IconBase>,
+            Copy: (p) => <IconBase {...p}><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></IconBase>,
+            CheckCircle2: (p) => <IconBase {...p}><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></IconBase>,
+            Loader2: (p) => <IconBase {...p}><path d="M21 12a9 9 0 1 1-6.219-8.56"/></IconBase>,
+            GripVertical: (p) => <IconBase {...p}><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></IconBase>,
+            AlertTriangle: (p) => <IconBase {...p}><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></IconBase>,
+            Info: (p) => <IconBase {...p}><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></IconBase>,
+            ArrowUp: (p) => <IconBase {...p}><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></IconBase>,
+            ArrowDown: (p) => <IconBase {...p}><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></IconBase>
+        };
+        const { MapPin, Utensils, BedDouble, Bus, Plus, Trash2, Wallet, Users, Calendar, DollarSign, ChevronRight, PieChart, X, Plane, MapIcon, List, Settings, Save, Cloud, Copy, CheckCircle2, Loader2, GripVertical, AlertTriangle, Info, ArrowUp, ArrowDown } = Icons;
+
+        const generateRandomId = () => Math.random().toString(36).substring(2, 8).toUpperCase();
+        const addDays = (dateStr, days) => {
+            if (!dateStr) return '';
+            const result = new Date(dateStr);
+            result.setDate(result.getDate() + days);
+            return result.toISOString().split('T')[0];
+        };
+
+        const INITIAL_DATA = {
+            title: "我的新旅程",
+            startDate: new Date().toISOString().split('T')[0],
+            travelers: ["我", "旅伴"],
+            days: [
+                { id: 1, date: new Date().toISOString().split('T')[0], items: [] },
+                { id: 2, date: new Date(Date.now() + 86400000).toISOString().split('T')[0], items: [] }
+            ]
+        };
+
+        const ITEM_TYPES = {
+            flight: { label: '航班', icon: Plane, color: 'bg-sky-100 text-sky-600' },
+            attraction: { label: '景點', icon: MapPin, color: 'bg-rose-100 text-rose-600' },
+            meal: { label: '餐飲', icon: Utensils, color: 'bg-orange-100 text-orange-600' },
+            accommodation: { label: '住宿', icon: BedDouble, color: 'bg-indigo-100 text-indigo-600' },
+            transport: { label: '交通', icon: Bus, color: 'bg-emerald-100 text-emerald-600' },
+            other: { label: '其他', icon: Wallet, color: 'bg-gray-100 text-gray-600' }
+        };
+
+        // --- 元件 ---
+        const Toast = ({ message, type, onClose }) => {
+            useEffect(() => { const t = setTimeout(onClose, 3000); return () => clearTimeout(t); }, [onClose]);
+            if (!message) return null;
+            const bg = type === 'error' ? 'bg-red-500' : 'bg-gray-800';
+            return <div className={`fixed bottom-4 left-1/2 transform -translate-x-1/2 px-6 py-3 rounded-full text-white shadow-lg z-50 flex gap-2 animate-bounce ${bg}`}>{type==='error'?<AlertTriangle size={16}/>:<Info size={16}/>}<span>{message}</span></div>;
+        };
+
+        const ConfirmDialog = ({ isOpen, title, message, onConfirm, onCancel }) => {
+            if (!isOpen) return null;
+            return <div className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-4"><div className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl"><h3 className="text-lg font-bold mb-2">{title}</h3><p className="text-sm text-gray-600 mb-6">{message}</p><div className="flex justify-end gap-3"><button onClick={onCancel} className="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg">取消</button><button onClick={onConfirm} className="px-4 py-2 text-sm bg-teal-600 text-white hover:bg-teal-700 rounded-lg">確認</button></div></div></div>;
+        };
+
+        const DraggableItem = ({ item, index, totalItems, onDragStart, onDragEnter, onDragEnd, onMoveItem, updateItem, deleteItem, trip }) => {
+            const [isDraggable, setIsDraggable] = useState(false);
+            const TypeIcon = ITEM_TYPES[item.type].icon;
+            const isFlight = item.type === 'flight';
+            return (
+                <div draggable={isDraggable} onDragStart={(e)=>{onDragStart(e, index); e.dataTransfer.setData("text/plain", index);}} onDragEnter={(e)=>onDragEnter(e, index)} onDragEnd={()=>{setIsDraggable(false); onDragEnd();}} onDragOver={(e)=>e.preventDefault()} className={`bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden relative group hover:shadow-md transition-all ${isDraggable?'cursor-move opacity-50 ring-2 ring-teal-500':''}`}>
+                    <div className={`absolute left-0 top-0 bottom-0 w-1.5 ${ITEM_TYPES[item.type].color.split(' ')[0].replace('bg-', 'bg-')}`}></div>
+                    <div className="p-4 pl-5">
+                        <div className="flex items-start justify-between gap-2 mb-3">
+                            <div className="flex items-center gap-2 flex-1">
+                                <div className="flex items-center -ml-2 mr-1 bg-gray-50 rounded-lg p-0.5 border border-gray-100">
+                                    <div className="p-1 text-gray-400 hover:text-teal-600 hover:bg-white rounded cursor-move" onMouseEnter={()=>setIsDraggable(true)} onMouseDown={()=>setIsDraggable(true)} onTouchStart={()=>setIsDraggable(true)}><GripVertical size={16}/></div>
+                                    <div className="flex flex-col border-l border-gray-200 pl-0.5">
+                                        <button onClick={()=>onMoveItem(index, -1)} disabled={index===0} className="p-0.5 text-gray-400 hover:text-teal-600 disabled:opacity-20 hover:bg-white rounded"><ArrowUp size={12}/></button>
+                                        <button onClick={()=>onMoveItem(index, 1)} disabled={index===totalItems-1} className="p-0.5 text-gray-400 hover:text-teal-600 disabled:opacity-20 hover:bg-white rounded"><ArrowDown size={12}/></button>
+                                    </div>
+                                </div>
+                                <div className={`p-1.5 rounded-lg ${ITEM_TYPES[item.type].color}`}><TypeIcon size={16}/></div>
+                                <input type="text" value={item.name} onChange={(e)=>updateItem(item.id, 'name', e.target.value)} placeholder={isFlight?"航班":"名稱"} className="font-bold text-gray-800 w-full bg-transparent border-b border-transparent focus:border-teal-300 outline-none" />
+                            </div>
+                            <button onClick={()=>deleteItem(item.id)} className="text-gray-300 hover:text-red-500 p-1"><Trash2 size={16}/></button>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3 pl-12">
+                            <div className="flex items-center gap-2 text-sm text-gray-600"><MapPin size={14} className="flex-shrink-0"/><input type="text" value={item.location} onChange={(e)=>updateItem(item.id, 'location', e.target.value)} placeholder="地點" className="w-full bg-transparent border-b border-gray-100 focus:border-teal-300 outline-none py-1"/></div>
+                            <div className="flex items-center gap-2 text-sm text-gray-600"><ChevronRight size={14} className="flex-shrink-0"/><input type="text" value={item.desc} onChange={(e)=>updateItem(item.id, 'desc', e.target.value)} placeholder="備註" className="w-full bg-transparent border-b border-gray-100 focus:border-teal-300 outline-none py-1"/></div>
+                        </div>
+                        <div className="bg-gray-50 rounded-lg p-3 grid grid-cols-3 gap-3 relative overflow-hidden ml-12">
+                            {isFlight && <div className="absolute top-0 right-0 bg-sky-100 text-sky-700 text-[10px] px-2 py-1 rounded-bl-lg font-bold">不列入分帳</div>}
+                            <div><label className="text-xs text-gray-500 block mb-1">預算</label><div className="flex items-center"><DollarSign size={12} className="text-gray-400 mr-1"/><input type="number" value={item.budget} onChange={(e)=>updateItem(item.id, 'budget', e.target.value)} className="w-full bg-transparent font-mono text-sm outline-none" placeholder="0"/></div></div>
+                            <div><label className="text-xs text-gray-500 block mb-1">實際</label><div className="flex items-center"><DollarSign size={12} className="text-gray-400 mr-1"/><input type="number" value={item.cost} onChange={(e)=>updateItem(item.id, 'cost', e.target.value)} className={`w-full bg-transparent font-mono text-sm outline-none font-bold ${Number(item.cost)>Number(item.budget)?'text-red-600':'text-gray-800'}`} placeholder="0"/></div></div>
+                            <div><label className="text-xs text-gray-500 block mb-1">付款</label><select value={item.payer} onChange={(e)=>updateItem(item.id, 'payer', e.target.value)} className="w-full bg-transparent text-sm outline-none cursor-pointer">{trip.travelers.map(t=><option key={t} value={t}>{t}</option>)}</select></div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        function App() {
+            const [user, setUser] = useState(null);
+            const [tripId, setTripId] = useState(() => {
+                const params = new URLSearchParams(window.location.search);
+                return params.get('tripId') || generateRandomId();
+            });
+            const [trip, setTrip] = useState(INITIAL_DATA);
+            const [activeDayIndex, setActiveDayIndex] = useState(0);
+            const [showSplitBill, setShowSplitBill] = useState(false);
+            const [showSettings, setShowSettings] = useState(false);
+            const [viewMode, setViewMode] = useState('list');
+            const [selectedMapLocation, setSelectedMapLocation] = useState('');
+            const [syncStatus, setSyncStatus] = useState('offline'); 
+            const [toast, setToast] = useState({ message: '', type: 'info' });
+            const [dialog, setDialog] = useState({ isOpen: false, title: '', message: '', onConfirm: null });
+            
+            const dragItem = useRef(null);
+            const dragOverItem = useRef(null);
+
+            // Auth
+            useEffect(() => {
+                if (auth) {
+                    auth.signInAnonymously().catch(e => {
+                        console.error(e);
+                        setSyncStatus('error');
+                    });
+                    return auth.onAuthStateChanged(u => setUser(u));
+                }
+            }, []);
+
+            // Data Sync (Listen)
+            useEffect(() => {
+                if (!user || !tripId || !db) return;
+                setSyncStatus('syncing');
+                
+                const params = new URLSearchParams(window.location.search);
+                if (!params.get('tripId')) {
+                    const newUrl = window.location.protocol + "//" + window.location.host + window.location.pathname + '?tripId=' + tripId;
+                    window.history.replaceState({path:newUrl},'',newUrl);
+                }
+
+                const docRef = db.collection('trips').doc(tripId);
+                const unsubscribe = docRef.onSnapshot((doc) => {
+                    if (doc.exists) {
+                        setTrip(doc.data());
+                        setSyncStatus('saved');
+                    } else {
+                        // 初始化資料
+                        docRef.set(trip).then(() => setSyncStatus('saved'));
+                    }
+                }, (error) => {
+                    console.error("Firestore Read Error:", error);
+                    setSyncStatus('error');
+                });
+                return () => unsubscribe();
+            }, [user, tripId]);
+
+            // Data Sync (Write)
+            useEffect(() => {
+                if (!user || !tripId || !db) return;
+                setSyncStatus('syncing');
+                const timer = setTimeout(() => {
+                    db.collection('trips').doc(tripId).set(trip)
+                        .then(() => setSyncStatus('saved'))
+                        .catch((e) => {
+                            console.error("Firestore Write Error:", e);
+                            setSyncStatus('error');
+                        });
+                }, 1000);
+                return () => clearTimeout(timer);
+            }, [trip, user, tripId]);
+
+            const showToast = (message, type='info') => setToast({ message, type });
+            const closeDialog = () => setDialog({ ...dialog, isOpen: false });
+
+            const copyShareLink = () => {
+                const url = window.location.href;
+                navigator.clipboard.writeText(url);
+                showToast("已複製連結！傳送給朋友即可同步編輯");
+            };
+
+            const createNewTrip = () => {
+                const defaultId = generateRandomId();
+                const customId = window.prompt("請輸入新行程 ID (例如 JAPAN2024)，或直接按確定產生亂碼：", defaultId);
+                if (customId) {
+                    const safeId = customId.trim().replace(/[^a-zA-Z0-9\-_]/g, '');
+                    if(safeId) {
+                        window.location.href = window.location.pathname + '?tripId=' + safeId;
+                    } else {
+                        alert("ID 格式不正確，請勿包含特殊符號");
+                    }
+                }
+            };
+
+            const financialSummary = useMemo(() => {
+                let totalBudget = 0, totalCost = 0;
+                trip.days.forEach(day => day.items.forEach(item => {
+                    totalBudget += Number(item.budget) || 0;
+                    totalCost += Number(item.cost) || 0;
+                }));
+                const percent = totalBudget > 0 ? Math.min((totalCost / totalBudget) * 100, 100) : 0;
+                return { totalBudget, totalCost, percent };
+            }, [trip]);
+
+            const dailySummary = useMemo(() => {
+                const day = trip.days[Math.min(activeDayIndex, trip.days.length-1)];
+                if (!day) return { budget: 0, cost: 0 };
+                let budget = 0, cost = 0;
+                day.items.forEach(item => {
+                    budget += Number(item.budget) || 0;
+                    cost += Number(item.cost) || 0;
+                });
+                return { budget, cost };
+            }, [trip, activeDayIndex]);
+
+            const splitBillSummary = useMemo(() => {
+                const balances = {};
+                let totalTripCost = 0, excludedCost = 0;
+                trip.travelers.forEach(t => balances[t] = 0);
+                trip.days.forEach(day => day.items.forEach(item => {
+                    const cost = Number(item.cost) || 0;
+                    if (item.type === 'flight') { excludedCost += cost; return; }
+                    if (item.payer && trip.travelers.includes(item.payer)) {
+                        balances[item.payer] += cost;
+                        totalTripCost += cost;
+                    }
+                }));
+                const perPersonShare = trip.travelers.length > 0 ? totalTripCost / trip.travelers.length : 0;
+                const result = trip.travelers.map(name => ({
+                    name, paid: balances[name], balance: balances[name] - perPersonShare
+                }));
+                return { totalTripCost, perPersonShare, result, excludedCost };
+            }, [trip]);
+
+            const handleStartDateChange = (newDate) => {
+                setDialog({
+                    isOpen: true, title: "日期連動", message: "是否連動後續日期？",
+                    onConfirm: () => {
+                        const newDays = trip.days.map((d, i) => ({ ...d, date: addDays(newDate, i) }));
+                        setTrip({ ...trip, startDate: newDate, days: newDays });
+                        closeDialog();
+                    },
+                    onCancel: closeDialog
+                });
+            };
+            const handleDayDateChange = (dayIndex, newDate) => {
+                let newDays = [...trip.days];
+                newDays[dayIndex].date = newDate;
+                newDays.sort((a,b) => new Date(a.date) - new Date(b.date));
+                setTrip({ ...trip, days: newDays });
+            };
+            const addItem = (type) => {
+                const newDays = [...trip.days];
+                newDays[activeDayIndex].items.push({ id: Date.now(), type, name: '', location: '', desc: '', budget: 0, cost: 0, payer: trip.travelers[0] });
+                setTrip({ ...trip, days: newDays });
+            };
+            const updateItem = (id, field, val) => {
+                const newDays = [...trip.days];
+                const item = newDays[activeDayIndex].items.find(i => i.id === id);
+                if (item) { item[field] = val; setTrip({ ...trip, days: newDays }); }
+            };
+            const deleteItem = (id) => {
+                const newDays = [...trip.days];
+                newDays[activeDayIndex].items = newDays[activeDayIndex].items.filter(i => i.id !== id);
+                setTrip({ ...trip, days: newDays });
+            };
+            const onDragStart = (e, i) => dragItem.current = i;
+            const onDragEnter = (e, i) => dragOverItem.current = i;
+            const onDragEnd = () => {
+                if (dragItem.current === null || dragOverItem.current === null) return;
+                const newDays = [...trip.days];
+                const items = [...newDays[activeDayIndex].items];
+                const [moved] = items.splice(dragItem.current, 1);
+                items.splice(dragOverItem.current, 0, moved);
+                newDays[activeDayIndex].items = items;
+                setTrip({ ...trip, days: newDays });
+            };
+            const onMoveItem = (idx, dir) => {
+                const newDays = [...trip.days];
+                const items = [...newDays[activeDayIndex].items];
+                if (idx + dir < 0 || idx + dir >= items.length) return;
+                [items[idx], items[idx+dir]] = [items[idx+dir], items[idx]];
+                newDays[activeDayIndex].items = items;
+                setTrip({ ...trip, days: newDays });
+            };
+            
+            const currentDay = trip.days[activeDayIndex] || { date: '', items: [] };
+            const mapLocations = useMemo(() => currentDay.items.filter(i => i.location).map(i => ({ id: i.id, name: i.name, location: i.location, type: i.type })), [currentDay]);
+            useEffect(() => { if (mapLocations.length) setSelectedMapLocation(mapLocations[0].location); }, [activeDayIndex]);
+
+            // UI Render
+            return (
+                <div className="min-h-screen pb-24 md:pb-10">
+                    <Toast message={toast.message} type={toast.type} onClose={() => setToast({ ...toast, message: '' })} />
+                    <ConfirmDialog isOpen={dialog.isOpen} title={dialog.title} message={dialog.message} onConfirm={dialog.onConfirm} onCancel={dialog.onCancel} />
+
+                    <header className="bg-white shadow-sm sticky top-0 z-10">
+                        <div className={`text-[10px] py-1 px-4 flex justify-between items-center transition-colors ${syncStatus === 'saved' ? 'bg-gray-800 text-white' : syncStatus === 'syncing' ? 'bg-orange-100 text-orange-700' : 'bg-red-500 text-white'}`}>
+                            <div className="flex items-center gap-2">
+                                {syncStatus === 'syncing' ? <><Loader2 size={12} className="animate-spin" /><span>同步中...</span></> : syncStatus === 'saved' ? <><CheckCircle2 size={12} className="text-green-400" /><span>已同步至雲端</span></> : <span>{user ? "連線錯誤 (請檢查Config)" : "連線中..."}</span>}
+                            </div>
+                            <div className="font-mono">{tripId}</div>
+                        </div>
+                        <div className="max-w-3xl mx-auto px-4 py-3">
+                            <div className="flex justify-between items-start mb-3">
+                                <div className="flex-1 mr-2">
+                                    <h1 className="text-xl font-bold text-teal-700 flex items-center gap-2"><MapPin size={20} />{trip.title}</h1>
+                                    <button onClick={() => setShowSettings(true)} className="text-xs text-gray-500 mt-1 flex items-center gap-1 hover:text-teal-600 hover:bg-gray-50 px-1 py-0.5 -ml-1 rounded"><Calendar size={12} /><span>{trip.startDate} 出發</span><Settings size={12} /></button>
+                                </div>
+                                <div className="flex gap-2">
+                                    <button onClick={copyShareLink} className="p-2 rounded-full bg-teal-50 text-teal-700 hover:bg-teal-100 border border-teal-200" title="複製連結分享"><Cloud size={20} /></button>
+                                    <button onClick={() => setShowSettings(!showSettings)} className="p-2 rounded-full bg-gray-100 text-gray-600 hover:bg-gray-200"><Settings size={20} /></button>
+                                </div>
+                            </div>
+                            <div className="bg-gray-100 rounded-lg p-3">
+                                <div className="flex justify-between text-sm mb-1"><span className="font-medium text-gray-600">預算</span><span className="font-bold text-teal-700">${financialSummary.totalCost} / ${financialSummary.totalBudget}</span></div>
+                                <div className="w-full bg-gray-300 rounded-full h-2.5 overflow-hidden"><div className={`h-2.5 rounded-full ${financialSummary.totalCost > financialSummary.totalBudget ? 'bg-red-500' : 'bg-teal-500'}`} style={{ width: `${financialSummary.percent}%` }}></div></div>
+                            </div>
+                        </div>
+                    </header>
+
+                    {showSettings && (
+                        <div className="bg-white border-b border-gray-200 p-4 shadow-inner">
+                            <div className="max-w-3xl mx-auto space-y-4">
+                                <div className="flex justify-between items-center"><h3 className="font-bold text-gray-800">設定</h3><button onClick={() => setShowSettings(false)}><X size={20} className="text-gray-400" /></button></div>
+                                <div className="bg-teal-50 p-4 rounded-xl border border-teal-100">
+                                    <button onClick={createNewTrip} className="w-full bg-teal-600 text-white py-3 rounded-lg flex items-center justify-center gap-2 shadow-sm font-bold hover:bg-teal-700 transition">
+                                        <Plus size={20} /> 建立新的空白行程
+                                    </button>
+                                    <p className="text-xs text-teal-600 mt-2 text-center">點擊後可輸入自訂 ID，或自動產生。</p>
+                                </div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div><label className="block text-xs font-bold text-gray-500 mb-1">標題</label><input type="text" value={trip.title} onChange={(e) => setTrip({...trip, title: e.target.value})} className="w-full border rounded p-2 text-sm" /></div>
+                                    <div><label className="block text-xs font-bold text-gray-500 mb-1">日期</label><input type="date" value={trip.startDate} onChange={(e) => handleStartDateChange(e.target.value)} className="w-full border rounded p-2 text-sm" /></div>
+                                    <div className="md:col-span-2"><label className="block text-xs font-bold text-gray-500 mb-1">旅伴</label><input type="text" value={trip.travelers.join(', ')} onChange={(e) => setTrip({...trip, travelers: e.target.value.split(/[,，]/).map(s=>s.trim()).filter(s=>s)})} className="w-full border rounded p-2 text-sm" /></div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    <div className="bg-white border-b border-gray-200 overflow-x-auto scrollbar-hide">
+                        <div className="max-w-3xl mx-auto flex px-2">
+                            {trip.days.map((day, idx) => (
+                                <button key={day.id} onClick={() => setActiveDayIndex(idx)} className={`flex-shrink-0 px-5 py-3 text-sm font-medium border-b-2 transition-colors ${activeDayIndex === idx ? 'border-teal-600 text-teal-800 bg-teal-50' : 'border-transparent text-gray-500'}`}>
+                                    <div className="text-xs opacity-70">Day {idx + 1}</div>
+                                    <div>{day.date.slice(5)}</div>
+                                </button>
+                            ))}
+                            <button onClick={() => {const newDays=[...trip.days]; newDays.push({id:Date.now(), date:addDays(trip.days[trip.days.length-1].date, 1), items:[]}); setTrip({...trip, days:newDays});}} className="px-4 text-gray-400 hover:text-teal-600"><Plus size={20} /></button>
+                        </div>
+                    </div>
+
+                    <main className="max-w-3xl mx-auto p-4 space-y-4">
+                        <div className="flex gap-2">
+                            <div className="flex-1 bg-teal-50 p-3 rounded-lg border border-teal-100 flex flex-col justify-center">
+                                <div className="flex items-center gap-2 mb-1">
+                                    <span className="text-sm font-bold text-teal-800">Day {activeDayIndex + 1}</span>
+                                    <input type="date" value={currentDay.date} onChange={(e) => handleDayDateChange(activeDayIndex, e.target.value)} className="bg-transparent border-b border-teal-200 text-xs text-teal-700 w-24 outline-none" />
+                                </div>
+                                <div className="text-sm text-gray-600">預: ${dailySummary.budget} <span className="mx-1">|</span> 實: ${dailySummary.cost}</div>
+                            </div>
+                            <div className="bg-white p-1 rounded-lg border border-gray-200 flex items-center">
+                                <button onClick={() => setViewMode('list')} className={`p-2 rounded ${viewMode === 'list' ? 'bg-teal-100 text-teal-700' : 'text-gray-400'}`}><List size={20} /></button>
+                                <button onClick={() => setViewMode('map')} className={`p-2 rounded ${viewMode === 'map' ? 'bg-teal-100 text-teal-700' : 'text-gray-400'}`}><MapIcon size={20} /></button>
+                            </div>
+                        </div>
+
+                        {viewMode === 'list' ? (
+                            <div className="space-y-4">
+                                {currentDay.items.map((item, index) => (
+                                    <DraggableItem key={item.id} item={item} index={index} totalItems={currentDay.items.length} onDragStart={onDragStart} onDragEnter={onDragEnter} onDragEnd={onDragEnd} onMoveItem={onMoveItem} updateItem={updateItem} deleteItem={deleteItem} trip={trip} />
+                                ))}
+                                <div className="grid grid-cols-6 gap-2 pt-4">
+                                    {Object.entries(ITEM_TYPES).map(([type, config]) => {
+                                        const Icon = config.icon;
+                                        return <button key={type} onClick={() => addItem(type)} className="flex flex-col items-center justify-center p-2 rounded-lg hover:bg-gray-100 active:scale-95"><div className={`p-2 rounded-full mb-1 ${config.color}`}><Icon size={20} /></div><span className="text-[10px] text-gray-600 truncate">{config.label}</span></button>
+                                    })}
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="h-[500px] flex items-center justify-center bg-gray-100 rounded-xl border border-gray-200 text-gray-400">
+                                {selectedMapLocation ? <iframe title="map" width="100%" height="100%" frameBorder="0" style={{border:0}} src={`https://maps.google.com/maps?q=${encodeURIComponent(selectedMapLocation)}&t=&z=15&ie=UTF8&iwloc=&output=embed`} allowFullScreen></iframe> : '請點選地點'}
+                            </div>
+                        )}
+                    </main>
+                    
+                    <div className="fixed bottom-6 right-6 z-20">
+                        <button onClick={() => setShowSplitBill(true)} className="bg-indigo-600 text-white p-4 rounded-full shadow-lg hover:bg-indigo-700 transition flex items-center gap-2"><PieChart size={24} /><span className="font-bold hidden md:inline">分帳</span></button>
+                    </div>
+
+                    {showSplitBill && (
+                        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+                            <div className="bg-white rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
+                                <div className="bg-indigo-600 p-4 text-white flex justify-between items-center"><h2 className="font-bold text-lg flex items-center gap-2"><PieChart size={20} /> 分帳結算</h2><button onClick={() => setShowSplitBill(false)}><X size={20} /></button></div>
+                                <div className="p-6 space-y-4 max-h-[60vh] overflow-y-auto">
+                                    <div className="text-center">
+                                        <p className="text-sm text-gray-500">公費總支出</p>
+                                        <p className="text-3xl font-bold text-gray-800">${splitBillSummary.totalTripCost.toLocaleString()}</p>
+                                        <div className="text-xs text-gray-500 mt-1">平均每人: <strong className="text-indigo-600">${Math.round(splitBillSummary.perPersonShare).toLocaleString()}</strong></div>
+                                    </div>
+                                    <div className="space-y-2">
+                                        {splitBillSummary.result.map(p => (
+                                            <div key={p.name} className="flex justify-between items-center p-3 bg-gray-50 rounded-lg">
+                                                <div><p className="font-bold text-gray-800">{p.name}</p><p className="text-xs text-gray-500">墊付: ${p.paid.toLocaleString()}</p></div>
+                                                <div className={`font-bold ${p.balance > 0 ? 'text-green-600' : 'text-red-500'}`}>{p.balance > 0 ? `應收 $${Math.round(p.balance)}` : `應付 $${Math.abs(Math.round(p.balance))}`}</div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                                <div className="p-4 border-t"><button onClick={() => setShowSplitBill(false)} className="w-full bg-white border border-gray-300 py-2 rounded-lg font-medium">關閉</button></div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
+
